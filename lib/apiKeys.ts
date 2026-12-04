@@ -23,3 +23,19 @@ export async function authApiKey(req: NextRequest): Promise<{ rid: string } | Ne
   void db.from('api_keys').update({ last_used_at: new Date().toISOString() }).eq('id', data.id)
   return { rid: data.restaurant_id }
 }
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+const MAX_DAYS = 92
+
+// Parses ?from=&to= (YYYY-MM-DD, max 92 days) or returns a ready 400 response.
+export function parseRange(req: NextRequest): { from: string; to: string } | NextResponse {
+  const from = req.nextUrl.searchParams.get('from') || ''
+  const to = req.nextUrl.searchParams.get('to') || ''
+  if (!DATE_RE.test(from) || !DATE_RE.test(to) || from > to) {
+    return NextResponse.json({ error: 'bad_range', hint: 'from and to as YYYY-MM-DD, from <= to' }, { status: 400 })
+  }
+  if ((Date.parse(to) - Date.parse(from)) / 86_400_000 > MAX_DAYS) {
+    return NextResponse.json({ error: 'range_too_long', hint: `max ${MAX_DAYS} days` }, { status: 400 })
+  }
+  return { from, to }
+}
