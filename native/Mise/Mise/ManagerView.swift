@@ -318,6 +318,12 @@ final class ManagerModel {
         var catAmounts: [String: String] = [:], catNotes: [String: String] = [:], empExtras: [String: String] = [:]
         var catUnpaid: [String: Bool] = [:], empUnpaid: [String: Bool] = [:]
         var customExpenses: [CustomExpenseDraft]? = nil
+        // Расход/назначение инкассации, какими они были в БД, когда черновик писался. Аванс или
+        // правка с другого устройства меняют их в БД, пока смена не сохранена; черновик без
+        // этой базы затирал их при восстановлении, и save_shift получал delta = −аванс
+        // (2026-12-17: аванс €200 выпал из инкассации). nil — черновик старой версии.
+        var baseInkExpense: String? = nil
+        var baseInkReason: String? = nil
     }
     private func draftKey(_ dateStr: String) -> String { "mgDraft_\(rid)_\(dateStr)" }
 
@@ -326,7 +332,8 @@ final class ManagerModel {
         guard shift != nil, !locked else { return }
         let d = Draft(income: income, incomeCard: incomeCard, inkSum: inkSum, inkExpense: inkExpense,
                       inkReason: inkReason, catAmounts: catAmounts, catNotes: catNotes, empExtras: empExtras,
-                      catUnpaid: catUnpaid, empUnpaid: empUnpaid, customExpenses: customExpenses)
+                      catUnpaid: catUnpaid, empUnpaid: empUnpaid, customExpenses: customExpenses,
+                      baseInkExpense: loadedInkExpense, baseInkReason: loadedInkReason)
         guard let data = try? JSONEncoder().encode(d) else { return }
         UserDefaults.standard.set(data, forKey: draftKey(key(currentDate)))
     }
@@ -339,7 +346,11 @@ final class ManagerModel {
         guard let data = UserDefaults.standard.data(forKey: draftKey(dateStr)),
               let d = try? JSONDecoder().decode(Draft.self, from: data) else { return }
         income = d.income; incomeCard = d.incomeCard; inkSum = d.inkSum
-        inkExpense = d.inkExpense; inkReason = d.inkReason
+        // Ввод из черновика — только если расход/назначение инкассации в БД с тех пор не менялись;
+        // иначе остаются значения из БД (их только что загрузил load, они же loadedInk*).
+        if (d.baseInkExpense ?? "") == loadedInkExpense && (d.baseInkReason ?? "") == loadedInkReason {
+            inkExpense = d.inkExpense; inkReason = d.inkReason
+        }
         catAmounts = d.catAmounts; catNotes = d.catNotes; empExtras = d.empExtras
         catUnpaid = d.catUnpaid; empUnpaid = d.empUnpaid
         customExpenses = d.customExpenses ?? customExpenses
