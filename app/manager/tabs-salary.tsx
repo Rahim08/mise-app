@@ -20,7 +20,9 @@ const absDate = (d: string) => new Date(d).toLocaleDateString('ru-RU', { day: '2
 // Тег с суммой (юзер-фидбок 2026-08-15): без неё в заметке инкассации было просто «Имя аванс»
 // без числа. id-суффикс не отображается юзеру (см. displayReason, lib/format.ts) — нужен
 // только чтобы deleteAdvance не стирал чужой аванс того же имени за тот же день (A4).
-const advanceTag = (name: string, amount: number, id: string) => `${name} аванс ${eur(amount)}·${(id || '').slice(0, 8)}`
+// Сумма точная, с центами: форма смены вычитает её из расхода (lib/inkForm.ts).
+const advanceTag = (name: string, amount: number, id: string) =>
+  `${name} аванс €${amount.toLocaleString('de-DE', { minimumFractionDigits: Number.isInteger(amount) ? 0 : 2, maximumFractionDigits: 2 })}·${(id || '').slice(0, 8)}`
 
 export function ManagerSalaryTab({ restaurantId, accent, t }: { restaurantId: string; accent: string; t: any }) {
   const { t: tr } = useI18n()
@@ -56,7 +58,7 @@ export function ManagerSalaryTab({ restaurantId, accent, t }: { restaurantId: st
   const [prevPaidCash, setPrevPaidCash] = useState(0)
   const [toast, setToast] = useState('')
   const showToast = (m: string) => { setToast(m); setTimeout(() => setToast(''), 2500) }
-  const [advFor, setAdvFor] = useState<{ id: string; name: string } | null>(null)
+  const [advFor, setAdvFor] = useState<{ id: string; name: string; edit?: { id: string; amount: number } } | null>(null)
   const [advAmount, setAdvAmount] = useState('')
   const [advDate, setAdvDate] = useState(fmtDate(new Date()))
 
@@ -193,6 +195,7 @@ export function ManagerSalaryTab({ restaurantId, accent, t }: { restaurantId: st
     error.code === 'MS003' ? tr('pe.debtExceedsRemaining', { avail: `€${round2(remaining)}` })
     : error.code === 'MS004' ? tr('pe.insufficientInkassationPool', { avail: eur(Math.max(0, pool.current)) })
     : error.code === 'MS005' ? tr('pe.duplicatePayment')
+    : error.code === 'MS010' ? tr('an.advanceChanged')
     : tr('pe.saveFailed', { err: error.message })
 
   const readPool = async () => {
@@ -215,6 +218,22 @@ export function ManagerSalaryTab({ restaurantId, accent, t }: { restaurantId: st
       const { error } = await runMoneyOp(db, moneyAttempt, 'add_advance',
         { employee_id: empId, period: `${ym}-01`, amount, date: dateStr, note: `${empName} аванс` },
         id => ({ tag: advanceTag(empName, amount, id) }))
+      if (error) {
+        if (error.code === 'MS004') await readPool()
+        showToast(moneyError(error, await freshRemaining(empId)))
+      }
+      await load(); await loadDebt()
+    } finally { moneyBusy.current = false }
+  }
+
+  // Правка суммы: зарплата и расход инкассации меняются вместе (docs/migrations/advance-update-2026-12-26.sql).
+  const updateAdvance = async (a: { id: string; amount: number }, empId: string, empName: string, value: number) => {
+    const amount = round2(value)
+    if (moneyBusy.current || amount === a.amount) return
+    moneyBusy.current = true
+    try {
+      const { error } = await runMoneyOp(db, moneyAttempt, 'update_advance',
+        { advance_id: a.id, expected: a.amount, amount, tag: advanceTag(empName, amount, a.id), prefix: `${empName} аванс` })
       if (error) {
         if (error.code === 'MS004') await readPool()
         showToast(moneyError(error, await freshRemaining(empId)))
@@ -346,6 +365,9 @@ export function ManagerSalaryTab({ restaurantId, accent, t }: { restaurantId: st
             <span style={{ fontSize: 13, color: t.text3 }}>{tr('pe.advances')} · {new Date(a.date).toLocaleDateString(tr('dash.locale'), { day: 'numeric', month: 'short' })}</span>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <span style={{ fontSize: 14, fontWeight: 700, color: t.orange }}>−{eur(Number(a.amount || 0))}</span>
+              <button aria-label={tr('pe.edit')} title={tr('pe.edit')} onClick={() => { setAdvFor({ id: r.id, name: r.name, edit: { id: a.id, amount: Number(a.amount || 0) } }); setAdvAmount(String(Number(a.amount || 0))) }} style={{ width: 28, height: 28, marginRight: 8, borderRadius: '50%', background: `${accent}14`, border: 'none', color: accent, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                <svg width="11" height="11" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z" /></svg>
+              </button>
               <button onClick={() => deleteAdvance(a, r.name)} style={{ width: 22, height: 22, borderRadius: '50%', background: `${t.red}14`, border: 'none', color: t.red, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                 <svg width="10" height="10" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12" /></svg>
               </button>
@@ -470,16 +492,19 @@ export function ManagerSalaryTab({ restaurantId, accent, t }: { restaurantId: st
       {advFor && (
         <Sheet onClose={() => setAdvFor(null)} t={t}>
           <div style={{ padding: '4px 20px 24px' }}>
-            <div style={{ fontSize: 17, fontWeight: 700, color: t.text, marginBottom: 14 }}>{tr('an.addAdvance')} · {advFor.name}</div>
+            <div style={{ fontSize: 17, fontWeight: 700, color: t.text, marginBottom: 14 }}>{tr(advFor.edit ? 'an.editAdvance' : 'an.addAdvance')} · {advFor.name}</div>
             <label style={lbl(t)}>{tr('pe.paymentAmount')}</label>
             <input type="number" inputMode="decimal" value={advAmount} onChange={e => setAdvAmount(e.target.value)} style={inp(t)} />
-            <label style={{ ...lbl(t), marginTop: 12 }}>{tr('pe.paymentDate')}</label>
-            <input type="date" value={advDate} onChange={e => setAdvDate(e.target.value)} style={inp(t)} />
+            {!advFor.edit && <>
+              <label style={{ ...lbl(t), marginTop: 12 }}>{tr('pe.paymentDate')}</label>
+              <input type="date" value={advDate} onChange={e => setAdvDate(e.target.value)} style={inp(t)} />
+            </>}
             <button
               onClick={async () => {
                 const amt = Math.max(0, parseFloat(advAmount) || 0)
                 if (amt <= 0 || !advFor) return
-                await addAdvance(advFor.id, advFor.name, amt, advDate)
+                if (advFor.edit) await updateAdvance(advFor.edit, advFor.id, advFor.name, amt)
+                else await addAdvance(advFor.id, advFor.name, amt, advDate)
                 setAdvFor(null)
               }}
               disabled={(parseFloat(advAmount) || 0) <= 0}

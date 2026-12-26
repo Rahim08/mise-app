@@ -107,13 +107,14 @@ const RPC_POLICY: Record<string, { write: AppId[]; restaurantArg: string }> = {
   pay_salary: { write: ['people'], restaurantArg: 'p_restaurant_id' },
   add_advance: { write: ['analytics'], restaurantArg: 'p_restaurant_id' },
   delete_advance: { write: ['analytics'], restaurantArg: 'p_restaurant_id' },
+  update_advance: { write: ['analytics'], restaurantArg: 'p_restaurant_id' },
   add_salary_debt: { write: ['manager'], restaurantArg: 'p_restaurant_id' },
   replace_hookah_sales: { write: ['stash'], restaurantArg: 'p_restaurant_id' },
   stock_save_movement: { write: ['stash'], restaurantArg: 'p_restaurant_id' },
   stock_save_inventory: { write: ['stash'], restaurantArg: 'p_restaurant_id' },
 }
 
-const MONEY_RPC = new Set(['settle_debts', 'save_shift', 'pay_salary', 'add_advance', 'delete_advance', 'add_salary_debt'])
+const MONEY_RPC = new Set(['settle_debts', 'save_shift', 'pay_salary', 'add_advance', 'delete_advance', 'update_advance', 'add_salary_debt'])
 
 const FILTER_OPS = new Set(['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'in', 'is', 'like', 'ilike'])
 function validFilter(value: unknown): boolean {
@@ -144,6 +145,7 @@ const PG_ERROR_MESSAGES: Record<string, string> = {
   MS007: 'stock_changed',
   MS008: 'insufficient_stock',
   MS009: 'insufficient_venue',
+  MS010: 'advance_changed', // update_advance: аванс изменён, удалён или не найден в инкассации
   '23505': 'Duplicate entry',
   '23503': 'Referenced record not found',
   '23502': 'Missing required field',

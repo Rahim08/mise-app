@@ -29,3 +29,12 @@ describe('joinInkReason', () => {
     expect(joinInkReason('Коля', `${yura}, Коля`)).toBe(`${yura}, Коля`)
   })
 })
+
+describe('аванс после правки суммы', () => {
+  it('точная сумма в метке не попадает в расход менеджера', () => {
+    for (const [n, text] of [[150, '€150'], [250.5, '€250,50'], [1200, '€1.200'], [1200.55, '€1.200,55']] as const) {
+      const s = splitInk(2000 + n, `Коля - 2000, Акежан аванс ${text}·f7a1f54f`)
+      expect([s.own, s.advanceTotal, s.ownReason]).toEqual([2000, n, 'Коля - 2000'])
+    }
+  })
+})

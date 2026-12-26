@@ -28,7 +28,7 @@ import Foundation
 
     /// Атомарные add_advance / delete_advance: всё или ничего, как в базе.
     private static func rpc(_ fn: String, _ p: [String: Any]) async throws -> Data {
-        guard ["add_advance", "delete_advance"].contains(fn) else { throw APIError.http(-1009, nil) }
+        guard ["add_advance", "delete_advance", "update_advance"].contains(fn) else { throw APIError.http(-1009, nil) }
         try await Task.sleep(for: .milliseconds(120))
         let mode = ProcessInfo.processInfo.environment["MISE_DEMO_ADVANCE_SAVE"] ?? ""
         if !failedOnce, mode != "success" { failedOnce = true; throw APIError.http(503, "Временная ошибка сохранения") }
@@ -45,6 +45,10 @@ import Foundation
                 for key in ["employee_id", "amount", "date", "period", "note"] { row[key] = p[key] }
                 advances.append(row); result = row
             }
+        } else if fn == "update_advance", let index = advances.firstIndex(where: { $0["id"] as? String == id }) {
+            let amount = p["amount"] as? Double ?? 0
+            delta = amount - (advances[index]["amount"] as? Double ?? 0)
+            advances[index]["amount"] = amount; result = advances[index]
         } else if let saved = advances.first(where: { $0["id"] as? String == id }) {
             delta = -(saved["amount"] as? Double ?? 0)
             advances.removeAll { $0["id"] as? String == id }

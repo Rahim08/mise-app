@@ -172,6 +172,7 @@ final class ManagerSalaryModel {
             let balance = (try? await DB.from("inkassation_balance").select("balance").fresh().eq("restaurant_id", rid).limit(1).list(InkBalanceRow.self))?.first?.balance ?? 0
             return t("pe.insufficientInkassationPool", ["avail": Money.s(max(0, balance))])
         case "duplicate_payment": return t("pe.duplicatePayment")
+        case "advance_changed": return t("an.advanceChanged")
         default: return t("saveFailed", ["err": error.localizedDescription])
         }
     }
@@ -243,6 +244,31 @@ final class ManagerSalaryModel {
             else { rows.append(updated) }
             loaded = true
         }
+        return true
+    }
+
+    /// Правка суммы: зарплата и расход инкассации меняются вместе (advance-update-2026-12-26.sql).
+    func updateAdvance(_ a: SalaryAdvance, amount: Double) async -> Bool {
+        guard !moneyBusy, amount.isFinite else { return false }
+        advanceError = nil
+        let old = a.amount ?? 0, amount = round2(amount), empId = a.employee_id ?? ""
+        guard amount > 0 else { return false }
+        guard amount != old else { return true }
+        moneyBusy = true
+        defer { moneyBusy = false }
+        let name = rows.first { $0.id == empId }?.name ?? ""
+        var payload: [String: Any] = [
+            "advance_id": a.id, "expected": old, "amount": amount,
+            "tag": advanceTag(name: name, amount: amount, id: a.id), "prefix": name + " аванс",
+        ]
+        payload["op_id"] = opId("update_advance", payload)
+        do { try await DB.rpc("update_advance", args: ["p": payload], cacheInvalidate: Self.moneyTables) }
+        catch {
+            let message = await moneyError(error, employeeId: empId)
+            advanceError = message; await load(); return false
+        }
+        await moneyDone()
+        await load()
         return true
     }
 
@@ -407,6 +433,7 @@ private struct ManagerSalaryBody: View {
     @Binding var open: String?
     @Binding var payFor: ManagerModel.SalRow?
     @State private var showAdvanceSheet = false
+    @State private var editAdvance: SalaryAdvance?
     @State private var advEmpId = ""
     private let accent = BrandKit.manager
 
@@ -461,6 +488,11 @@ private struct ManagerSalaryBody: View {
         .sheet(isPresented: $showAdvanceSheet) {
             AdvanceAddSheet(error: sm.advanceError) { amount, date in
                 await sm.addAdvance(empId: advEmpId, amount: amount, date: date)
+            }
+        }
+        .sheet(item: $editAdvance) { adv in
+            AdvanceAddSheet(error: sm.advanceError, editing: adv.amount ?? 0) { amount, _ in
+                await sm.updateAdvance(adv, amount: amount)
             }
         }
     }
@@ -576,6 +608,12 @@ private struct ManagerSalaryBody: View {
                         Text(adv.date.map { shortDate($0) } ?? t("an.advance")).font(.system(size: 13)).foregroundStyle(.primary.opacity(0.55))
                         Spacer()
                         Text("−" + eur(adv.amount ?? 0)).font(.system(size: 13, weight: .semibold)).foregroundStyle(BrandKit.stash)
+                        Button { if sm.prepareAdvance() { editAdvance = adv } } label: {
+                            Image(systemName: "pencil.circle").font(.system(size: 17)).foregroundStyle(BrandKit.stash)
+                                .frame(width: 32, height: 28).contentShape(Rectangle())
+                        }
+                        .padding(.trailing, 10) // дальше от удаления: крестик срабатывает сразу
+                        .accessibilityLabel(t("an.editAdvance")).accessibilityIdentifier("advance-edit")
                         Button { Task { await sm.deleteAdvance(adv) } } label: {
                             Image(systemName: "xmark.circle").font(.system(size: 14)).foregroundStyle(.primary.opacity(0.3))
                         }

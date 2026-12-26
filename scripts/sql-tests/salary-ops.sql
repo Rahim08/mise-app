@@ -15,6 +15,10 @@ create unique index uniq_inkassations_shift on inkassations(shift_id) where shif
 create view inkassation_balance as select s.restaurant_id, coalesce(sum(s.inkassation),0) - coalesce((select sum(expense+salary) from inkassations i where i.restaurant_id=s.restaurant_id),0) balance from shifts s group by s.restaurant_id;
 \i docs/migrations/salary-ops-atomic-2026-11-25.sql
 \i docs/migrations/salary-ops-atomic-2026-11-25.sql
+\i docs/migrations/advance-guard-2026-12-13.sql
+\i docs/migrations/advance-update-2026-12-26.sql
+\i docs/migrations/advance-guard-2026-12-13.sql
+\i docs/migrations/advance-update-2026-12-26.sql
 \set R '''00000000-0000-0000-0000-0000000000aa'''
 \set E '''00000000-0000-0000-0000-0000000000e1'''
 -- 1000 - 1 прогул*50 - карта 200 = 750; авто-прогул не считается
@@ -59,6 +63,35 @@ do $$ begin assert (select count(*) from shift_expenses)=1 and (select amount fr
 -- card does not touch the cash pool
 select pay_salary(:R, p(9,'{"amount":5,"method":"card"}'));
 do $$ begin assert money_pool('00000000-0000-0000-0000-0000000000aa')=299.9; end $$;
+-- edit advance: salary and collection move together, own expense stays; replay is a no-op
+create function upd(op int, extra jsonb) returns jsonb language sql as $$
+ select update_advance('00000000-0000-0000-0000-0000000000aa', jsonb_build_object('op_id',('00000000-0000-0000-0000-'||lpad(op::text,12,'0'))::uuid,
+  'advance_id','00000000-0000-0000-0000-000000000001','expected',100,'amount',120.5,'tag','Анна аванс €120,50·00000000','prefix','Анна аванс') || extra) $$;
+update inkassations set expense=140, reason='Коля - 40, Анна аванс €100·x1', total=amount-140-salary;
+select must_fail($q$select upd(30,'{"expected":90}')$q$,'MS010');
+select must_fail($q$select upd(30,'{"amount":300}')$q$,'MS003');
+select must_fail($q$select upd(30,'{"amount":0}')$q$,'P0001');
+select must_fail($q$select upd(30,'{"tag":"Анна аванс €120,50"}')$q$,'P0001');
+select must_fail($q$select upd(30,'{"advance_id":"00000000-0000-0000-0000-0000000000ff"}')$q$,'MS010');
+do $$ begin
+ assert (upd(30,'{}')->>'amount')::numeric=120.5 and (upd(30,'{}')->>'amount')::numeric=120.5;
+ assert (select expense from inkassations)=160.5 and (select total=amount-160.5-salary from inkassations);
+ assert (select reason from inkassations)='Коля - 40, Анна аванс €120,50·00000000';
+ perform upd(31,'{"expected":120.5,"amount":70,"tag":"Анна аванс €70·00000000"}');
+ assert (select amount from salary_advances)=70 and (select expense from inkassations)=110;
+end $$;
+-- pool smaller than the raise; advance missing from the collection note
+update shifts set inkassation=410.1 where date='2026-10-31';
+select must_fail($q$select upd(32,'{"expected":70,"amount":71}')$q$,'MS004');
+update shifts set inkassation=700 where date='2026-10-31';
+begin;
+alter table inkassations disable trigger guard_advance_expense;
+update inkassations set reason='Коля - 40';
+select must_fail($q$select upd(33,'{"expected":70,"amount":60}')$q$,'MS010');
+rollback;
+-- shift save cannot erase the advance
+select must_fail($q$update inkassations set reason='Коля'$q$,'MS001');
+update inkassations set expense=70, reason='Анна аванс €70·00000000', total=amount-70-salary;
 -- delete advance once, however many times it is pressed
 select delete_advance(:R, p(10,'{"advance_id":"00000000-0000-0000-0000-000000000001","tag":"Анна аванс €100·x1","prefix":"Анна аванс"}'));
 select delete_advance(:R, p(11,'{"advance_id":"00000000-0000-0000-0000-000000000001","tag":"Анна аванс €100·x1","prefix":"Анна аванс"}'));

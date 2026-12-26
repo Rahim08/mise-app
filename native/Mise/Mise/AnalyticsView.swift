@@ -1673,8 +1673,13 @@ struct AdvanceAddSheet: View {
     // дня); можно указать вне просматриваемого месяца — взять сегодня в счёт ещё не закрытой
     // ЗП. К зарплате КАКОГО месяца отнести сумму, решает не эта дата, а viewMonth на экране в
     // момент нажатия «добавить» (см. addAdvance/computeSalary, period). Дефолт — «сегодня».
-    init(error: String? = nil, onSave: @escaping (Double, String) async -> Bool) {
-        self.error = error; self.onSave = onSave
+    // editing — правка суммы уже выданного аванса: дата не меняется.
+    private let editing: Bool
+    init(error: String? = nil, editing: Double? = nil, onSave: @escaping (Double, String) async -> Bool) {
+        self.error = error; self.onSave = onSave; self.editing = editing != nil
+        if let editing {
+            _amount = State(initialValue: editing == editing.rounded() ? String(Int(editing)) : String(format: "%.2f", editing))
+        }
     }
 
     var body: some View {
@@ -1692,8 +1697,10 @@ struct AdvanceAddSheet: View {
                     .padding(16)
                     .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 14))
 
-                    DatePicker(t("an.date"), selection: $date, displayedComponents: .date)
-                        .datePickerStyle(.compact).tint(BrandKit.analytics)
+                    if !editing {
+                        DatePicker(t("an.date"), selection: $date, displayedComponents: .date)
+                            .datePickerStyle(.compact).tint(BrandKit.analytics)
+                    }
 
                     if let error {
                         Text(error).font(.system(size: 13, weight: .medium)).foregroundStyle(.red)
@@ -1704,7 +1711,7 @@ struct AdvanceAddSheet: View {
                 .padding(20)
                 .disabled(saving)
             }
-            .navigationTitle(t("an.addAdvance")).navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(t(editing ? "an.editAdvance" : "an.addAdvance")).navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(t("cancel")) { dismiss() }.disabled(saving)
