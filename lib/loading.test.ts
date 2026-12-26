@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { ScriptTarget, transpileModule } from 'typescript'
 import { describe, expect, it } from 'vitest'
 import { splitShiftExpenses } from './shiftForm'
+import { splitInk } from './inkForm'
 
 // Execute the real component loaders with controlled query completion, without a
 // live restaurant session or a DOM. These tests cover async ordering/state races.
@@ -116,7 +117,7 @@ it('waits for the catalog on an empty Manager day and preserves ownership on nav
     return { data: [] }
   })
   const body = between(read('app/manager/page.tsx'), '  const loadAbsencesByDate', '\n  const changeDate')
-  const { load, state } = loader(body, 'loadDay', { db, splitShiftExpenses, fmtDate: (date: Date) => date.toISOString().slice(0, 10), dayLoadGeneration: { current: 0 }, catalogLoadRef: { current: catalog.promise }, formRows: { current: null } })
+  const { load, state } = loader(body, 'loadDay', { db, splitShiftExpenses, splitInk, fmtDate: (date: Date) => date.toISOString().slice(0, 10), dayLoadGeneration: { current: 0 }, catalogLoadRef: { current: catalog.promise }, formRows: { current: null } })
   const today = load('r', new Date('2026-11-12'), [], []); await tick()
   expect(state.setLoading).toBe(true)
   const previous = load('r', new Date('2026-11-11'), [], []); await tick()

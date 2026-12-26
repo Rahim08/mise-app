@@ -8,7 +8,8 @@ import { supabase } from '@/lib/supabase'
 import { db } from '@/lib/db'
 import { notify as pushNotify } from '@/lib/notifyClient'
 import { useI18n } from '@/lib/i18n'
-import { fmtDate, fv, displayDate, dd } from '@/lib/format'
+import { fmtDate, fv, displayDate, dd, displayReason } from '@/lib/format'
+import { joinInkReason, splitInk } from '@/lib/inkForm'
 import { splitShiftExpenses, eligibleDebtsFor, round2, SALPERIOD_PREFIX, type ShiftExpenseRow } from '@/lib/shiftForm'
 import { saveShiftAtomic, type SaveAttempt } from '@/lib/shiftSave'
 import { prepareCustomExpenses, customExpenseTotal, type CustomExpenseDraft } from '@/lib/customExpenses'
@@ -81,6 +82,7 @@ export default function ShiftsPage() {
   // менеджера (дельту), не затираем то, что параллельно записал addAdvance/settleDebt в Analytics.
   const [loadedInkExpense, setLoadedInkExpense] = useState('')
   const [loadedInkReason, setLoadedInkReason] = useState('')
+  const loadedInk = splitInk(parseFloat(loadedInkExpense) || 0, loadedInkReason) // авансы — отдельно, формой не правятся
   // Долги (веб-паритет A2, аудит 2026-08-13 — до этого фича существовала только в iOS и
   // мобильном app/manager/page.tsx). См. те же комментарии там для полного контекста.
   const [catUnpaid, setCatUnpaid] = useState<Record<string, boolean>>({})
@@ -161,7 +163,8 @@ export default function ShiftsPage() {
       const ink = Array.isArray(inkList) ? inkList[0] : inkList
       const nextExpense = ink && ink.expense > 0 ? String(ink.expense) : ''
       const nextReason = ink?.reason || ''
-      setInkExpense(nextExpense); setInkReason(nextReason)
+      const nextInk = splitInk(parseFloat(nextExpense) || 0, nextReason)
+      setInkExpense(nextInk.own > 0 ? String(nextInk.own) : ''); setInkReason(nextInk.ownReason)
       setLoadedInkExpense(nextExpense); setLoadedInkReason(nextReason)
     } else {
       setShift(null); setLocked(false); setIncome(''); setIncomeCard(''); setInkSum(''); setInkExpense(''); setInkReason('')
@@ -244,7 +247,7 @@ export default function ShiftsPage() {
     const totalExp = round2(catTotal + empExtraTotal + customExpenseTotal(customExpenses) + debtTotal + unmanagedPaidTotal + ink)
     const opening = shift?.opening_balance || 0
     const balance = round2(opening + inc - totalExp)
-    const inkNet = ink - (parseFloat(inkExpense) || 0)
+    const inkNet = round2(ink - (parseFloat(inkExpense) || 0) - loadedInk.advanceTotal)
     return { inc, card, ink, catTotal, empExtraTotal, debtTotal, totalExp, balance, opening, inkNet }
   }
 
@@ -298,8 +301,8 @@ export default function ShiftsPage() {
       rows,
       custom: custom.map(r => ({ id: r.id, name: r.category_name, amount: r.amount, unpaid: !r.is_paid, note: r.note })),
       debts,
-      ink_expense_delta: round2((parseFloat(inkExpense) || 0) - (parseFloat(loadedInkExpense) || 0)),
-      ink_reason: inkReason, ink_loaded_reason: loadedInkReason,
+      ink_expense_delta: round2((parseFloat(inkExpense) || 0) - loadedInk.own),
+      ink_reason: joinInkReason(inkReason, loadedInkReason), ink_loaded_reason: loadedInkReason,
     })
     if (error?.code === 'MS001') { // смену изменили не мы — показываем свежие данные
       await loadDay(dateForInk)
@@ -316,7 +319,8 @@ export default function ShiftsPage() {
     applyRows(result.rows, sh.id, categories, employees)
     const nextExpense = (result.ink?.expense || 0) > 0 ? String(result.ink?.expense) : ''
     const nextReason = result.ink?.reason || ''
-    setInkExpense(nextExpense); setInkReason(nextReason)
+    const nextInk = splitInk(parseFloat(nextExpense) || 0, nextReason)
+    setInkExpense(nextInk.own > 0 ? String(nextInk.own) : ''); setInkReason(nextInk.ownReason)
     setLoadedInkExpense(nextExpense); setLoadedInkReason(nextReason)
     setAutoAbsences(new Set())
     setSelectedDebtIds(new Set())
@@ -551,6 +555,9 @@ export default function ShiftsPage() {
                   <span style={fieldLabel}>{tr('mg.expense')}</span>
                   <input type="number" value={inkExpense} disabled={locked} onChange={e => setInkExpense(e.target.value)} placeholder="€ 0" className="ui-input" style={numInput} />
                 </div>
+                {loadedInk.advances.map(tag => (
+                  <div key={tag} style={row}><span style={fieldLabel}>{displayReason(tag)}</span></div>
+                ))}
                 <div style={{ padding: '8px 0', borderBottom: 'var(--hairline)' }}>
                   <div style={{ ...fieldLabel, marginBottom: 5 }}>{tr('mg.inkReason')}</div>
                   <input value={inkReason} disabled={locked} onChange={e => setInkReason(e.target.value)} placeholder={tr('mg.phPurpose')} className="ui-input" style={{ ...inputStyle, minHeight: 34 }} />

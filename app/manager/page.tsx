@@ -11,7 +11,8 @@ import { AuthGate } from '@/components/AuthGate'
 import { AppLoading } from '@/components/AppLoading'
 import { AppSwitchBrand } from '@/components/AppSwitchBrand'
 import { useI18n } from '@/lib/i18n'
-import { fmtDate, fv, displayDate, dd, businessDate } from '@/lib/format'
+import { fmtDate, fv, displayDate, dd, businessDate, displayReason } from '@/lib/format'
+import { joinInkReason, splitInk } from '@/lib/inkForm'
 import { splitShiftExpenses, eligibleDebtsFor, round2, SALPERIOD_PREFIX, type ShiftExpenseRow } from '@/lib/shiftForm'
 import { saveShiftAtomic, type SaveAttempt } from '@/lib/shiftSave'
 import { prepareCustomExpenses, customExpenseTotal, parseExpenseCents, type CustomExpenseDraft } from '@/lib/customExpenses'
@@ -95,6 +96,7 @@ function ManagerApp({ restaurantId }: { restaurantId: string }) {
   // менеджера (дельту), не затираем то, что параллельно записал addAdvance/settleDebt в Analytics.
   const [loadedInkExpense, setLoadedInkExpense] = useState('')
   const [loadedInkReason, setLoadedInkReason] = useState('')
+  const loadedInk = splitInk(parseFloat(loadedInkExpense) || 0, loadedInkReason) // авансы — отдельно, формой не правятся
   // Долги (Б, 2026-08-09/13 — веб-паритет A2, аудит 2026-08-13, до этого фича существовала
   // только в iOS). «В долг» — расход вписан, но наличных в кассе не хватило: попадает в
   // shift_expenses с реальной датой (is_paid=false, Analytics видит accrual сразу), но не
@@ -265,7 +267,8 @@ function ManagerApp({ restaurantId }: { restaurantId: string }) {
         const ink = Array.isArray(inkList) ? inkList[0] : inkList
         const nextExpense = ink && ink.expense > 0 ? String(ink.expense) : ''
         const nextReason = ink?.reason || ''
-        setInkExpense(nextExpense); setInkReason(nextReason)
+        const nextInk = splitInk(parseFloat(nextExpense) || 0, nextReason)
+        setInkExpense(nextInk.own > 0 ? String(nextInk.own) : ''); setInkReason(nextInk.ownReason)
         setLoadedInkExpense(nextExpense); setLoadedInkReason(nextReason)
       } else {
         // Even an empty day must wait for ownership IDs before navigation/editing.
@@ -359,7 +362,7 @@ function ManagerApp({ restaurantId }: { restaurantId: string }) {
     const totalExp = round2(catTotal + empExtraTotal + customExpenseTotal(customExpenses) + debtTotal + unmanagedPaidTotal + ink)
     const opening = shift?.opening_balance || 0
     const balance = round2(opening + inc - totalExp)
-    const inkNet = ink - (parseFloat(inkExpense) || 0) // итог инкассации после расхода
+    const inkNet = round2(ink - (parseFloat(inkExpense) || 0) - loadedInk.advanceTotal) // итог инкассации после расхода
     return { inc, card, ink, catTotal, empExtraTotal, debtTotal, totalExp, balance, opening, inkNet }
   }
 
@@ -413,8 +416,8 @@ function ManagerApp({ restaurantId }: { restaurantId: string }) {
       rows,
       custom: custom.map(r => ({ id: r.id, name: r.category_name, amount: r.amount, unpaid: !r.is_paid, note: r.note })),
       debts,
-      ink_expense_delta: round2((parseFloat(inkExpense) || 0) - (parseFloat(loadedInkExpense) || 0)),
-      ink_reason: inkReason, ink_loaded_reason: loadedInkReason,
+      ink_expense_delta: round2((parseFloat(inkExpense) || 0) - loadedInk.own),
+      ink_reason: joinInkReason(inkReason, loadedInkReason), ink_loaded_reason: loadedInkReason,
     })
     if (error?.code === 'MS001') { // смену изменили не мы — показываем свежие данные
       await loadDay(restaurantId, dateForInk, employees, categories)
@@ -431,7 +434,8 @@ function ManagerApp({ restaurantId }: { restaurantId: string }) {
     applyRows(result.rows, sh.id, categories, employees)
     const nextExpense = (result.ink?.expense || 0) > 0 ? String(result.ink?.expense) : ''
     const nextReason = result.ink?.reason || ''
-    setInkExpense(nextExpense); setInkReason(nextReason)
+    const nextInk = splitInk(parseFloat(nextExpense) || 0, nextReason)
+    setInkExpense(nextInk.own > 0 ? String(nextInk.own) : ''); setInkReason(nextInk.ownReason)
     setLoadedInkExpense(nextExpense); setLoadedInkReason(nextReason)
     setAutoAbsences(new Set())
     setSelectedDebtIds(new Set())
@@ -742,6 +746,9 @@ function ManagerApp({ restaurantId }: { restaurantId: string }) {
                     style={{ width: 130, textAlign: 'right', padding: '8px 10px', border: 'none', borderRadius: 10, fontSize: 14, fontFamily: 'inherit', outline: 'none', background: parseFloat(inkExpense) > 0 ? `${t.red}14` : t.fill, color: parseFloat(inkExpense) > 0 ? t.red : t.text, fontWeight: parseFloat(inkExpense) > 0 ? 600 : 400 }}
                   />
                 </div>
+                {loadedInk.advances.map(tag => (
+                  <div key={tag} style={{ padding: '12px 16px', borderBottom: `0.5px solid ${t.sep2}`, fontSize: 15, color: t.text2 }}>{displayReason(tag)}</div>
+                ))}
                 <div style={{ padding: '10px 16px 12px', borderBottom: `0.5px solid ${t.sep2}` }}>
                   <div style={{ fontSize: 12, color: t.text3, fontWeight: 500, marginBottom: 6, textTransform: 'uppercase', letterSpacing: 0.3 }}>{tr('mg.inkReason')}</div>
                   <input value={inkReason} onChange={e => setInkReason(e.target.value)} placeholder={tr('mg.phPurpose')}
@@ -910,6 +917,7 @@ function ManagerApp({ restaurantId }: { restaurantId: string }) {
               {debtSettleTotal() + settledTodayTotal > 0 && <SRow label={tr('an.debts')} value={`−€${fv(debtSettleTotal() + settledTodayTotal)}`} color={t.orange} t={t} />}
               {parseFloat(inkSum) > 0 && <SRow label={tr('mg.secCollection')} value={`−€${fv(parseFloat(inkSum))}`} color={t.orange} t={t} />}
               {parseFloat(inkExpense) > 0 && <SRow label={`${tr('mg.inkExpenseShort')}${inkReason ? ` (${inkReason})` : ''}`} value={`−€${fv(parseFloat(inkExpense))}`} color={t.red} t={t} />}
+              {loadedInk.advanceTotal > 0 && <SRow label={loadedInk.advances.map(displayReason).join(', ')} value={`−€${fv(loadedInk.advanceTotal)}`} color={t.red} t={t} />}
               <div style={{ borderTop: `1.5px solid ${t.sep}`, marginTop: 10, paddingTop: 10 }}>
                 <SRow label={tr('mg.sumTotalExpense')} value={`−€${fv(totalExp)}`} color={t.red} bold t={t} />
                 <SRow label={tr('mg.secRegister')} value={`€${fv(balance)}`} color={balance < 0 ? t.red : t.blue} bold t={t} />

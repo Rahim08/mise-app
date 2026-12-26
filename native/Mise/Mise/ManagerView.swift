@@ -75,6 +75,14 @@ final class ManagerModel {
     // (A2, аудит 2026-08-09: delete+insert без этого стирал чужие правки инкассации).
     private var loadedInkExpense = ""
     private var loadedInkReason = ""
+    /// Авансы из инкассации — отдельно от расхода менеджера, формой не правятся.
+    var loadedInk: InkSplit { InkSplit(expense: num(loadedInkExpense), reason: loadedInkReason) }
+    private func setLoadedInk(expense: Double?, reason: String?) {
+        loadedInkExpense = (expense ?? 0) > 0 ? trimNum(expense!) : ""
+        loadedInkReason = reason ?? ""
+        let split = loadedInk
+        inkExpense = split.own > 0 ? trimNum(split.own) : ""; inkReason = split.ownReason
+    }
 
     var locked = false
     var saving = false
@@ -137,7 +145,7 @@ final class ManagerModel {
         c.totalExp = round2(c.catTotal + c.customTotal + c.empExtraTotal + c.debtTotal + unmanagedPaidTotal + c.ink)
         c.opening = shift?.opening_balance ?? 0
         c.balance = round2(c.opening + c.inc - c.totalExp)
-        c.inkNet = c.ink - num(inkExpense)
+        c.inkNet = round2(c.ink - num(inkExpense) - loadedInk.advanceTotal)
         return c
     }
 
@@ -267,13 +275,7 @@ final class ManagerModel {
         let inks = await inksTask
         await absencesTask
         guard gen == loadGen, !Task.isCancelled else { return }
-        if let ink = inks.first {
-            inkExpense = (ink.expense ?? 0) > 0 ? trimNum(ink.expense!) : ""
-            inkReason = ink.reason ?? ""
-        } else {
-            inkExpense = ""; inkReason = ""
-        }
-        loadedInkExpense = inkExpense; loadedInkReason = inkReason
+        setLoadedInk(expense: inks.first?.expense, reason: inks.first?.reason)
 
         // Черновик несохранённой формы — восстановить, только если смена ещё не сохранена
         // (locked == false); если уже сохранена (реальные данные из БД) — стереть как устаревший.
@@ -339,7 +341,9 @@ final class ManagerModel {
         guard let data = UserDefaults.standard.data(forKey: draftKey(dateStr)),
               let d = try? JSONDecoder().decode(Draft.self, from: data) else { return }
         income = d.income; incomeCard = d.incomeCard; inkSum = d.inkSum
-        inkExpense = d.inkExpense; inkReason = d.inkReason
+        // Черновики прошлых сборок хранят расход и причину вместе с авансами — берём только своё.
+        let draftInk = InkSplit(expense: num(d.inkExpense), reason: d.inkReason)
+        inkExpense = draftInk.own > 0 ? trimNum(draftInk.own) : ""; inkReason = draftInk.ownReason
         catAmounts = d.catAmounts; catNotes = d.catNotes; empExtras = d.empExtras
         catUnpaid = d.catUnpaid; empUnpaid = d.empUnpaid
         customExpenses = d.customExpenses ?? customExpenses
@@ -520,8 +524,8 @@ final class ManagerModel {
             "seen": seen, "replace_ids": formRows.owned, "rows": rows,
             "custom": custom.map { ["id": $0.id, "name": $0.name, "amount": $0.amount, "unpaid": $0.unpaid, "note": $0.note] as [String: Any] },
             "debts": debtPayload(),
-            "ink_expense_delta": round2(num(inkExpense) - num(loadedInkExpense)),
-            "ink_reason": inkReason, "ink_loaded_reason": loadedInkReason,
+            "ink_expense_delta": round2(num(inkExpense) - loadedInk.own),
+            "ink_reason": InkSplit.join(inkReason, loaded: loadedInkReason), "ink_loaded_reason": loadedInkReason,
         ]
         let fingerprint = sh.id + (String(data: try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]), encoding: .utf8) ?? "")
         if saveAttempt?.key != fingerprint { saveAttempt = (fingerprint, UUID().uuidString.lowercased()) }
@@ -548,9 +552,7 @@ final class ManagerModel {
         for table in Self.savedTables { await CacheStore.shared.invalidate(table: table) }
 
         applyRows(result.rows, shiftId: sh.id)
-        inkExpense = (result.ink?.expense ?? 0) > 0 ? trimNum(result.ink!.expense!) : ""
-        inkReason = result.ink?.reason ?? ""
-        loadedInkExpense = inkExpense; loadedInkReason = inkReason
+        setLoadedInk(expense: result.ink?.expense, reason: result.ink?.reason)
         shift?.income = c.inc; shift?.income_card = c.card; shift?.inkassation = c.ink
         shift?.opening_balance = result.opening_balance
         shift?.total_expense = result.total_expense; shift?.closing_balance = result.closing_balance
@@ -595,9 +597,7 @@ final class ManagerModel {
         do {
             try await persist()
             locked = true
-            // Новая база для delta-merge (A2) — если в этой же сессии откроют смену на правку
-            // ещё раз, дельта должна считаться от того, что менеджер сам только что сохранил.
-            loadedInkExpense = inkExpense; loadedInkReason = inkReason
+            // Новую базу для delta-merge (A2) уже поставил persist() — из ответа сервера.
             ShiftReminder.cancel() // отменить напоминание — смена закрыта
             flash(t("mg.shiftSaved"))
             Task { @MainActor in
@@ -957,6 +957,12 @@ private struct ManagerBody: View {
                     divider
                     fieldRow(t("mg.inkExpense"), text: $m.inkExpense)
                     divider
+                    ForEach(m.loadedInk.advances, id: \.self) { tag in
+                        Text(displayReason(tag)).font(.system(size: 15)).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 12).padding(.horizontal, 14)
+                        divider
+                    }
                     textRow(t("mg.inkReason"), text: $m.inkReason)
                 }
               }

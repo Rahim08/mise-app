@@ -81,3 +81,43 @@ func splitShiftExpenses(_ rows: [ShiftExpense], shiftId: String,
     out.settledTodayTotal = round2(out.settledTodayTotal)
     return out
 }
+
+// MARK: инкассация: расход менеджера отдельно от авансов (паритет с lib/inkForm.ts)
+
+/// `inkassations.expense/reason` общие для расхода менеджера и авансов (тег «Имя аванс €150,00·1fb7c57c»).
+/// `own + advanceTotal` всегда равно `expense`.
+struct InkSplit {
+    var own = 0.0, ownReason = "", advances: [String] = [], advanceTotal = 0.0
+
+    init(expense: Double, reason: String) {
+        let parts = reason.isEmpty ? [] : reason.components(separatedBy: ", ")
+        advances = parts.filter { Self.tagBody($0) != nil }
+        ownReason = parts.filter { Self.tagBody($0) == nil }.joined(separator: ", ")
+        let cents = (advances.reduce(0) { $0 + Self.tagAmount($1) } * 100).rounded()
+        advanceTotal = min(max(0, expense), cents / 100)
+        own = ((expense - advanceTotal) * 100).rounded() / 100
+    }
+
+    /// Текст менеджера + нетронутые теги авансов. Без правки — ровно загруженная строка.
+    static func join(_ ownReason: String, loaded: String) -> String {
+        let split = InkSplit(expense: 0, reason: loaded)
+        if ownReason == split.ownReason { return loaded }
+        return ([ownReason.trimmingCharacters(in: .whitespaces)] + split.advances)
+            .filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+
+    private static func tagBody(_ part: String) -> String? {
+        guard let dot = part.range(of: "·", options: .backwards) else { return nil }
+        let id = part[dot.upperBound...]
+        return id.count >= 6 && id.allSatisfy(\.isHexDigit) ? String(part[..<dot.lowerBound]) : nil
+    }
+
+    private static func tagAmount(_ tag: String) -> Double {
+        let raw = (tagBody(tag)?.components(separatedBy: "аванс").last ?? "")
+            .filter { "0123456789.,".contains($0) }
+        guard let sep = raw.lastIndex(where: { $0 == "." || $0 == "," }) else { return Double(raw) ?? 0 }
+        let tail = raw[raw.index(after: sep)...]
+        guard (1...2).contains(tail.count) else { return Double(raw.filter(\.isNumber)) ?? 0 }
+        return Double(raw[..<sep].filter(\.isNumber) + "." + tail) ?? 0
+    }
+}
