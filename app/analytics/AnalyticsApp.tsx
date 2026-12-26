@@ -14,6 +14,8 @@ import { resolveEmployeesForMonth, resolveSalaryFor } from '@/lib/salaryHistory'
 import { SALPERIOD_PREFIX } from '@/lib/shiftForm'
 import { canExportReports } from '@/lib/reportPermissions'
 import { getMe } from '@/components/people/helpers'
+import { downloadCSV, makePdfDoc, pdfTable } from './exportFile'
+import { SpendingReport, useSpending } from './Spending'
 import './analytics-web.css'
 const COLORS = ['#34c759', '#ff3b30', '#007aff', '#ff9500', '#af52de', '#00c7be', '#ff6b35', '#5856d6']
 
@@ -34,49 +36,6 @@ function countryName(code: string, locale: string): string {
 // на сыром (потенциально «застывшем») opening_balance.
 function withDerivedOpening<T extends { opening_balance?: number; closing_balance?: number }>(rows: T[], prevClosing?: number): T[] {
   return rows.map((r, i) => (i === 0 ? (prevClosing != null ? { ...r, opening_balance: prevClosing } : r) : { ...r, opening_balance: rows[i - 1].closing_balance }))
-}
-
-// ── CSV EXPORT (Excel-compatible: ';' delimiter + UTF-8 BOM for Cyrillic) ──────
-function downloadCSV(filename: string, rows: (string | number)[][]) {
-  const esc = (cell: string | number) => {
-    const s = String(cell ?? '')
-    return /[";\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
-  }
-  const csv = rows.map(r => r.map(esc).join(';')).join('\r\n')
-  const blob = new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8;' })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = filename
-  document.body.appendChild(a)
-  a.click()
-  document.body.removeChild(a)
-  URL.revokeObjectURL(url)
-}
-
-// ── PDF EXPORT (jsPDF + embedded PT Sans for Cyrillic) ─────────────────────────
-async function makePdfDoc() {
-  const { jsPDF } = await import('jspdf')
-  const { ptSansBase64 } = await import('@/lib/ptSansFont')
-  const doc = new jsPDF({ unit: 'pt', format: 'a4' })
-  doc.addFileToVFS('PTSans.ttf', ptSansBase64)
-  doc.addFont('PTSans.ttf', 'PTSans', 'normal')
-  doc.setFont('PTSans')
-  return doc
-}
-
-function pdfTable(doc: any, title: string, headers: string[], rows: string[][], colX: number[]) {
-  doc.setFontSize(15); doc.text(title, 40, 40)
-  let y = 64
-  doc.setFontSize(9)
-  doc.setTextColor(130); headers.forEach((h, i) => doc.text(h, colX[i], y)); doc.setTextColor(20)
-  y += 5; doc.setDrawColor(210); doc.line(40, y, 555, y); y += 15
-  rows.forEach((r, ri) => {
-    if (y > 800) { doc.addPage(); y = 56 }
-    if (ri === rows.length - 1) { doc.setDrawColor(210); doc.line(40, y - 11, 555, y - 11) }
-    r.forEach((c, i) => doc.text(String(c ?? ''), colX[i], y))
-    y += 16
-  })
 }
 
 // ── ANIMATED NUMBER ───────────────────────────────────────────────────────────
@@ -366,8 +325,8 @@ function HBar({ name, val, max, color, currency, sub, t }: { name: string; val: 
 
 // ── STAT CARD ─────────────────────────────────────────────────────────────────
 
-function StatCard({ label, value, rawValue, color, sub, sm, pct, sparkValues, t }: {
-  label: string; value: string; rawValue?: number; color?: string; sub?: string; sm?: boolean; pct?: number | null; sparkValues?: number[]; t: any
+function StatCard({ label, value, rawValue, color, sub, sm, pct, sparkValues, onMore, moreBelow, t }: {
+  label: string; value: string; rawValue?: number; color?: string; sub?: string; sm?: boolean; pct?: number | null; sparkValues?: number[]; onMore?: () => void; moreBelow?: boolean; t: any
 }) {
   const up = pct !== null && pct !== undefined && pct >= 0
   return (
@@ -389,6 +348,12 @@ function StatCard({ label, value, rawValue, color, sub, sm, pct, sparkValues, t 
         <div style={{ position: 'absolute', bottom: 8, right: 10, opacity: 0.5 }}>
           <Sparkline values={sparkValues} color={color || t.text} />
         </div>
+      )}
+      {onMore && (
+        <button onClick={onMore} style={{ ...(moreBelow ? { margin: '4px -14px -14px' } : { position: 'absolute' as const, top: 0, right: 0 }), minHeight: 44, padding: '0 14px', display: 'flex', alignItems: 'center', gap: 5, border: 'none', background: 'transparent', color: t.blue, font: 'inherit', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>
+          {tCurrent('an.sp.more')}
+          <svg aria-hidden width="6" height="11" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 10 18"><path d="M2 1l7 8-7 8" /></svg>
+        </button>
       )}
     </div>
   )
@@ -442,6 +407,7 @@ export default function AnalyticsApp({ rid = '' }: { rid?: string }) {
   const [isPro, setIsPro] = useState(false)
   const [tab, setTab] = useState<'period' | 'kassa' | 'bank' | 'salary' | 'hookah'>('period')
   const [periodMode, setPeriodMode] = useState<'day' | 'week' | 'month'>('month')
+  const [showSpending, setShowSpending] = useState(false) // «Расходы за месяц»: полный отчёт вместо сводки месяца
   const [kassaMode, setKassaMode] = useState<'kassa' | 'inkass'>('kassa')
   const [currentDate, setCurrentDate] = useState(new Date())
   // MISE-003 (аудит 2026-08-28): применяется один раз при первой загрузке настроек — если
@@ -831,6 +797,8 @@ export default function AnalyticsApp({ rid = '' }: { rid?: string }) {
     setChatLoading(false)
   }
 
+  const spending = useSpending(showSpending && tab === 'period' && periodMode === 'month' ? restaurantId : '', fmtDate(currentDate).slice(0, 7))
+
   // ── EXPORTS ──
   const monthTag = `${mFull(currentDate)}_${currentDate.getFullYear()}`
   const pdfCur = currency === '₸' ? 'KZT ' : currency // ₸ glyph not in embedded font
@@ -1116,6 +1084,9 @@ export default function AnalyticsApp({ rid = '' }: { rid?: string }) {
     }
 
     // Month
+    if (showSpending) return (
+      <SpendingReport state={spending} t={t} wide={embedded} title={monthTitle} fileTag={monthTag} canExport={canExport} onBack={() => setShowSpending(false)} />
+    )
     const cats = getCatMap(expenses); const top5 = cats.slice(0, 5); const maxV = Math.max(...cats.map((c: any) => c[1]), 1)
     const incomeArr = shifts.map((s: any) => s.income || 0)
     const daysInMonth = new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 0).getDate()
@@ -1143,7 +1114,7 @@ export default function AnalyticsApp({ rid = '' }: { rid?: string }) {
         {/* Top stats */}
         <div className={embedded ? 'analytics-web-major-stats' : undefined} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 10 }}>
           <StatCard label={tr('an.income')} rawValue={totalIncome} value={`${currency}${fv(totalIncome)}`} color={t.green} sub={embedded ? (includeCard ? tr('an.cashCard') : tr('an.cashShort')) : undefined} pct={ip} sparkValues={incomeArr} t={t} />
-          <StatCard label={tr('an.expenses')} rawValue={totalExpense} value={`${currency}${fv(totalExpense)}`} color={t.red} pct={ep} t={t} />
+          <StatCard label={tr('an.expenses')} rawValue={totalExpense} value={`${currency}${fv(totalExpense)}`} color={t.red} pct={ep} onMore={() => setShowSpending(true)} moreBelow={!embedded} t={t} />
         </div>
         <div className={embedded ? 'analytics-web-mini-stats' : undefined} style={{ display: 'grid', gridTemplateColumns: 'repeat(3,1fr)', gap: 8, marginBottom: 16 }}>
           <StatCard label={tr('an.shiftsCount')} value={String(shifts.length)} sm t={t} />

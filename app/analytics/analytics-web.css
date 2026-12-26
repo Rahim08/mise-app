@@ -11,9 +11,11 @@
 .analytics-web-month-columns { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(300px, 1fr); gap: 20px; align-items: start; }
 .analytics-web-month-columns--single { grid-template-columns: minmax(0, 1fr); }
 .analytics-web-month-columns > div { min-width: 0; }
+.analytics-web-spend-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; align-items: start; }
 .analytics-web-kassa-charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
 .analytics-web-kassa-charts > div { min-width: 0; }
 @media (max-width: 900px) {
+  .analytics-web-spend-columns { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .analytics-web-month-columns { grid-template-columns: minmax(0, 1fr); }
   .analytics-web-kassa-charts { grid-template-columns: minmax(0, 1fr); }
 }
